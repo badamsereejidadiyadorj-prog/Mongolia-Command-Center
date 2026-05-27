@@ -1,0 +1,130 @@
+import type { AimagBorder } from '../types';
+
+export const aimagBorders: AimagBorder[] = [
+  {
+    id: 'aimag-uvs',
+    type: 'polygon',
+    coordinates: [[[90.5,49.5],[97.0,49.5],[97.0,51.8],[90.5,51.8],[90.5,49.5]]],
+    properties: { id: 'uvs', name: 'Uvs', name_mn: 'Увс', population: 88200, area_km2: 69585, capital: 'Ulaangom' },
+  },
+  {
+    id: 'aimag-bayan-olgii',
+    type: 'polygon',
+    coordinates: [[[87.7,46.5],[92.5,46.5],[92.5,49.5],[87.7,49.5],[87.7,46.5]]],
+    properties: { id: 'bayan-olgii', name: 'Bayan-Ölgii', name_mn: 'Баян-Өлгий', population: 101600, area_km2: 45704, capital: 'Ölgii' },
+  },
+  {
+    id: 'aimag-khovd',
+    type: 'polygon',
+    coordinates: [[[91.5,44.5],[97.5,44.5],[97.5,47.5],[91.5,47.5],[91.5,44.5]]],
+    properties: { id: 'khovd', name: 'Khovd', name_mn: 'Ховд', population: 86400, area_km2: 76060, capital: 'Khovd' },
+  },
+  {
+    id: 'aimag-govi-altai',
+    type: 'polygon',
+    coordinates: [[[93.0,44.0],[99.5,44.0],[99.5,47.0],[93.0,47.0],[93.0,44.0]]],
+    properties: { id: 'govi-altai', name: 'Govi-Altai', name_mn: 'Говь-Алтай', population: 61600, area_km2: 141400, capital: 'Altai' },
+  },
+  {
+    id: 'aimag-zavkhan',
+    type: 'polygon',
+    coordinates: [[[95.0,47.0],[100.5,47.0],[100.5,51.0],[95.0,51.0],[95.0,47.0]]],
+    properties: { id: 'zavkhan', name: 'Zavkhan', name_mn: 'Завхан', population: 71100, area_km2: 82500, capital: 'Uliastai' },
+  },
+  {
+    id: 'aimag-khovsgol',
+    type: 'polygon',
+    coordinates: [[[98.0,48.5],[102.5,48.5],[102.5,52.1],[98.0,52.1],[98.0,48.5]]],
+    properties: { id: 'khovsgol', name: 'Khövsgöl', name_mn: 'Хөвсгөл', population: 134100, area_km2: 100600, capital: 'Mörön' },
+  },
+  {
+    id: 'aimag-arkhangai',
+    type: 'polygon',
+    coordinates: [[[99.5,46.5],[103.5,46.5],[103.5,49.0],[99.5,49.0],[99.5,46.5]]],
+    properties: { id: 'arkhangai', name: 'Arkhangai', name_mn: 'Архангай', population: 98300, area_km2: 55313, capital: 'Tsetserleg' },
+  },
+  {
+    id: 'aimag-bulgan',
+    type: 'polygon',
+    coordinates: [[[102.0,48.0],[106.5,48.0],[106.5,51.0],[102.0,51.0],[102.0,48.0]]],
+    properties: { id: 'bulgan', name: 'Bulgan', name_mn: 'Булган', population: 60200, area_km2: 48733, capital: 'Bulgan' },
+  },
+  {
+    id: 'aimag-selenge',
+    type: 'polygon',
+    coordinates: [[[103.5,49.0],[108.0,49.0],[108.0,51.5],[103.5,51.5],[103.5,49.0]]],
+    properties: { id: 'selenge', name: 'Selenge', name_mn: 'Сэлэнгэ', population: 113500, area_km2: 41200, capital: 'Sükhbaatar' },
+  },
+  {
+    id: 'aimag-darkhan-uul',
+    type: 'polygon',
+    coordinates: [[[105.5,49.2],[106.5,49.2],[106.5,50.2],[105.5,50.2],[105.5,49.2]]],
+    properties: { id: 'darkhan-uul', name: 'Darkhan-Uul', name_mn: 'Дархан-Уул', population: 96600, area_km2: 3275, capital: 'Darkhan' },
+  },
+  {
+    id: 'aimag-orkhon',
+    type: 'polygon',
+    coordinates: [[[102.6,48.6],[103.6,48.6],[103.6,49.4],[102.6,49.4],[102.6,48.6]]],
+    properties: { id: 'orkhon', name: 'Orkhon', name_mn: 'Орхон', population: 98600, area_km2: 845, capital: 'Erdenet' },
+  },
+  {
+    id: 'aimag-tov',
+    type: 'polygon',
+    coordinates: [[[103.5,46.5],[108.5,46.5],[108.5,49.2],[103.5,49.2],[103.5,46.5]]],
+    properties: { id: 'tov', name: 'Töv', name_mn: 'Төв', population: 88100, area_km2: 74000, capital: 'Zuunmod' },
+  },
+  {
+    id: 'aimag-ovorkhangai',
+    type: 'polygon',
+    coordinates: [[[101.5,44.5],[106.0,44.5],[106.0,47.0],[101.5,47.0],[101.5,44.5]]],
+    properties: { id: 'ovorkhangai', name: 'Övörkhangai', name_mn: 'Өвөрхангай', population: 114200, area_km2: 62900, capital: 'Arvaikheer' },
+  },
+  {
+    id: 'aimag-bayankhongor',
+    type: 'polygon',
+    coordinates: [[[97.5,43.0],[103.0,43.0],[103.0,47.0],[97.5,47.0],[97.5,43.0]]],
+    properties: { id: 'bayankhongor', name: 'Bayankhongor', name_mn: 'Баянхонгор', population: 82700, area_km2: 116000, capital: 'Bayankhongor' },
+  },
+  {
+    id: 'aimag-dundgovi',
+    type: 'polygon',
+    coordinates: [[[104.5,44.5],[110.0,44.5],[110.0,47.5],[104.5,47.5],[104.5,44.5]]],
+    properties: { id: 'dundgovi', name: 'Dundgovi', name_mn: 'Дундговь', population: 51100, area_km2: 74590, capital: 'Mandalgovi' },
+  },
+  {
+    id: 'aimag-omnogovi',
+    type: 'polygon',
+    coordinates: [[[100.5,41.6],[111.5,41.6],[111.5,44.5],[100.5,44.5],[100.5,41.6]]],
+    properties: { id: 'omnogovi', name: 'Ömnögovi', name_mn: 'Өмнөговь', population: 63200, area_km2: 165400, capital: 'Dalanzadgad' },
+  },
+  {
+    id: 'aimag-dornogovi',
+    type: 'polygon',
+    coordinates: [[[108.5,43.0],[115.0,43.0],[115.0,46.5],[108.5,46.5],[108.5,43.0]]],
+    properties: { id: 'dornogovi', name: 'Dornogovi', name_mn: 'Дорноговь', population: 62800, area_km2: 109500, capital: 'Sainshand' },
+  },
+  {
+    id: 'aimag-govisumber',
+    type: 'polygon',
+    coordinates: [[[108.5,46.3],[110.5,46.3],[110.5,47.5],[108.5,47.5],[108.5,46.3]]],
+    properties: { id: 'govisumber', name: 'Govisümber', name_mn: 'Говьсүмбэр', population: 17900, area_km2: 5541, capital: 'Choibalsan' },
+  },
+  {
+    id: 'aimag-khentii',
+    type: 'polygon',
+    coordinates: [[[108.0,47.0],[115.0,47.0],[115.0,51.5],[108.0,51.5],[108.0,47.0]]],
+    properties: { id: 'khentii', name: 'Khentii', name_mn: 'Хэнтий', population: 72500, area_km2: 80324, capital: 'Öndörkhaan' },
+  },
+  {
+    id: 'aimag-dornod',
+    type: 'polygon',
+    coordinates: [[[113.5,46.5],[119.9,46.5],[119.9,50.5],[113.5,50.5],[113.5,46.5]]],
+    properties: { id: 'dornod', name: 'Dornod', name_mn: 'Дорнод', population: 77400, area_km2: 123600, capital: 'Choibalsan' },
+  },
+  {
+    id: 'aimag-sukhbaatar',
+    type: 'polygon',
+    coordinates: [[[113.5,43.5],[119.9,43.5],[119.9,46.5],[113.5,46.5],[113.5,43.5]]],
+    properties: { id: 'sukhbaatar', name: 'Sükhbaatar', name_mn: 'Сүхбаатар', population: 58900, area_km2: 82000, capital: 'Baruun-Urt' },
+  },
+];

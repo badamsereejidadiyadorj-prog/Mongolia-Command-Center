@@ -1,0 +1,31 @@
+kind = "web"
+previewPath = "/"
+title = "Mongolia GIS Intelligence Platform"
+version = "1.0.0"
+id = "artifacts/mongolia-gis"
+router = "path"
+
+[[integratedSkills]]
+name = "react-vite"
+version = "1.0.0"
+
+[[services]]
+name = "web"
+paths = [ "/" ]
+localPort = 18668
+
+[services.development]
+run = "pnpm --filter @workspace/mongolia-gis run dev"
+
+[services.production]
+build = [ "pnpm", "--filter", "@workspace/mongolia-gis", "run", "build" ]
+publicDir = "artifacts/mongolia-gis/dist/public"
+serve = "static"
+
+[[services.production.rewrites]]
+from = "/*"
+to = "/index.html"
+
+[services.env]
+PORT = "18668"
+BASE_PATH = "/"
