@@ -1,5 +1,6 @@
 import { useRef, useCallback } from 'react';
 import { MapView, type MapViewHandle } from './components/MapView';
+import { MapErrorBoundary } from './components/MapErrorBoundary';
 import { LayerPanel } from './components/LayerPanel';
 import { AIChatPanel } from './components/AIChatPanel';
 import { StatusBar } from './components/StatusBar';
@@ -59,14 +60,16 @@ export default function App() {
   return (
     <div className="relative w-screen h-screen overflow-hidden bg-[#040810]">
       <div className="absolute inset-0">
-        <MapView
-          ref={mapRef}
-          layers={store.layers}
-          showOverlap={store.showOverlap}
-          hoveredFeatureId={store.hoveredFeatureId}
-          onFeatureClick={handleFeatureClick}
-          onFeatureHover={handleFeatureHover}
-        />
+        <MapErrorBoundary>
+          <MapView
+            ref={mapRef}
+            layers={store.layers}
+            showOverlap={store.showOverlap}
+            hoveredFeatureId={store.hoveredFeatureId}
+            onFeatureClick={handleFeatureClick}
+            onFeatureHover={handleFeatureHover}
+          />
+        </MapErrorBoundary>
       </div>
 
       <div className="absolute inset-0 pointer-events-none">
