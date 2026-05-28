@@ -103,7 +103,7 @@ export function AIChatPanel({ messages, onSendMessage }: AIChatPanelProps) {
                   {msg.role === 'user' ? '◯' : 'AI'}
                 </div>
                 <div className={cn(
-                  'max-w-[80%] px-3 py-2 rounded-xl text-xs leading-relaxed',
+                  'max-w-[80%] px-3 py-2 rounded-xl text-xs leading-relaxed whitespace-pre-wrap break-words',
                   msg.role === 'user'
                     ? 'bg-violet-600/20 text-slate-200 rounded-tr-sm border border-violet-500/20'
                     : 'bg-white/5 text-slate-300 rounded-tl-sm border border-white/10',

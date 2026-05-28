@@ -80,23 +80,15 @@ const GEOJSON = {
   overlap: toGeoJson(buildOverlaps()),
 };
 
-// ── Layer config helpers ───────────────────────────────────────────────────────
+// ── Layer config helpers ────────────────────────────────────────────────────────
 
 function visibility(v: boolean): 'visible' | 'none' { return v ? 'visible' : 'none'; }
 
-// ── WebGL check ───────────────────────────────────────────────────────────────
+type MapStatus = 'loading' | 'ready' | 'error';
 
-function supportsWebGL(): boolean {
-  try {
-    const c = document.createElement('canvas');
-    return !!(c.getContext('webgl2') ?? c.getContext('webgl') ?? c.getContext('experimental-webgl'));
-  } catch { return false; }
-}
+// ── Fallback UI (no WebGL / error) ─────────────────────────────────────────────
 
-// ── No-WebGL fallback UI ──────────────────────────────────────────────────────
-
-function NoWebGLFallback({ onRef }: { onRef: React.Ref<MapViewHandle> }) {
-  useImperativeHandle(onRef, () => ({ flyTo: () => {} }));
+function MapFallback() {
   return (
     <div className="absolute inset-0 bg-[#040810] flex items-center justify-center">
       <div className="gis-panel rounded-2xl p-8 max-w-md text-center mx-4">
@@ -105,7 +97,8 @@ function NoWebGLFallback({ onRef }: { onRef: React.Ref<MapViewHandle> }) {
         </div>
         <div className="text-cyan-300 font-bold text-lg mb-2">Монгол GIS Платформ</div>
         <p className="text-slate-400 text-sm mb-5">
-          Газрын зургийг ажиллуулахын тулд <span className="text-cyan-400 font-semibold">WebGL</span> дэмжигдсэн хөтчөөр нээнэ үү.
+          Газрын зургийг ажиллуулахын тулд <span className="text-cyan-400 font-semibold">WebGL</span>{' '}
+          дэмжигдсэн хөтчөөр нээнэ үү (Chrome / Firefox / Edge).
         </p>
         <div className="mt-4 grid grid-cols-3 gap-3">
           {([['12','Лиценз','#dc3232'],['8','Хамгаалал','#32c864'],['15','Компани','#ff8c00']] as const).map(([v,l,c]) => (
@@ -127,23 +120,37 @@ export const MapView = forwardRef<MapViewHandle, MapViewProps>(({
 }, ref) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef       = useRef<maplibregl.Map | null>(null);
-  const [hasWebGL]   = useState(() => supportsWebGL());
+  const [status, setStatus] = useState<MapStatus>('loading');
 
-  // ── All hooks declared unconditionally (Rules of Hooks) ───────────────────
+  // ── Imperative handle (always declared — Rules of Hooks) ──────────────────
   useImperativeHandle(ref, () => ({
     flyTo: (vs: MapViewState) => {
       mapRef.current?.flyTo({
         center: [vs.longitude, vs.latitude],
         zoom: vs.zoom, pitch: vs.pitch, bearing: vs.bearing,
-        duration: 2800,
-        easing: t => t < 0.5 ? 2*t*t : -1+(4-2*t)*t,
+        duration: 2200,
+        easing: (t: number) => t < 0.5 ? 2*t*t : -1+(4-2*t)*t,
       });
     },
   }));
 
-  // ── Init map once (no-op when WebGL unavailable) ─────────────────────────
+  // ── Init map once ────────────────────────────────────────────────────────────
   useEffect(() => {
-    if (!hasWebGL || !containerRef.current) return;
+    if (!containerRef.current) return;
+
+    // Intercept the webglcontextcreationerror window-level event that MapLibre
+    // fires before throwing — prevents React's global error handler from seeing it.
+    const suppressGL = (e: ErrorEvent) => {
+      if (
+        e.message?.includes('WebGL') ||
+        e.message?.includes('Failed to initialize') ||
+        e.message?.includes('webglcontextcreationerror')
+      ) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      }
+    };
+    window.addEventListener('error', suppressGL, true);
 
     let map: maplibregl.Map;
     try {
@@ -160,71 +167,62 @@ export const MapView = forwardRef<MapViewHandle, MapViewProps>(({
         ],
         minZoom: MIN_ZOOM,
         maxZoom: MAX_ZOOM,
-        antialias: true,
-        fadeDuration: 0,
+        antialias: false,          // off → much faster on low-end GPUs
+        fadeDuration: 200,
+        trackResize: true,
       });
     } catch (err) {
-      console.warn('[MapView] MapLibre init failed:', err);
+      window.removeEventListener('error', suppressGL, true);
+      setStatus('error');
       return;
     }
 
+    window.removeEventListener('error', suppressGL, true);
+
+    map.on('error', (e) => {
+      const msg = (e.error as Error | undefined)?.message ?? '';
+      if (msg.includes('WebGL') || msg.includes('Failed to initialize')) {
+        setStatus('error');
+      }
+    });
+
     map.on('load', () => {
       mapRef.current = map;
+      setStatus('ready');
       addSources(map);
       addLayers(map, layers, showOverlap);
       setupInteractions(map, onFeatureClick, onFeatureHover);
     });
 
-    map.on('error', (e) => {
-      console.warn('[MapView] MapLibre error:', e.error);
-    });
-
-    return () => { try { map.remove(); } catch(_) {/* ignore */} mapRef.current = null; };
+    return () => {
+      try { map.remove(); } catch (_) { /* ignore */ }
+      mapRef.current = null;
+    };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hasWebGL]);
+  }, []);
 
-  // ── Sync layer visibility / opacity ─────────────────────────────────────────
+  // ── Sync layer visibility / opacity ──────────────────────────────────────────
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !map.isStyleLoaded()) return;
     updateLayers(map, layers, showOverlap);
   }, [layers, showOverlap]);
 
-  // ── Hover highlight ─────────────────────────────────────────────────────────
+  // ── Hover highlight ───────────────────────────────────────────────────────────
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !map.isStyleLoaded()) return;
     HOVER_LAYERS.forEach(id => {
       if (map.getLayer(id)) {
-        map.setFilter(id, hoveredFeatureId ? ['==', ['get', '_id'], hoveredFeatureId] : ['==', '1', '2']);
+        map.setFilter(id, hoveredFeatureId
+          ? ['==', ['get', '_id'], hoveredFeatureId]
+          : ['==', '1', '2']);
       }
     });
   }, [hoveredFeatureId]);
 
-  // ── Render ─────────────────────────────────────────────────────────────────
-  if (!hasWebGL) {
-    return (
-      <div className="absolute inset-0 bg-[#040810] flex items-center justify-center">
-        <div className="gis-panel rounded-2xl p-8 max-w-md text-center mx-4">
-          <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-cyan-500/20 to-blue-700/20 border border-cyan-500/30 flex items-center justify-center mx-auto mb-5">
-            <span className="text-3xl">🗺</span>
-          </div>
-          <div className="text-cyan-300 font-bold text-lg mb-2">Монгол GIS Платформ</div>
-          <p className="text-slate-400 text-sm mb-5">
-            Газрын зургийг ажиллуулахын тулд <span className="text-cyan-400 font-semibold">WebGL</span> дэмжигдсэн хөтчөөр нээнэ үү.
-          </p>
-          <div className="mt-4 grid grid-cols-3 gap-3">
-            {([['12','Лиценз','#dc3232'],['8','Хамгаалал','#32c864'],['15','Компани','#ff8c00']] as const).map(([v,l,c]) => (
-              <div key={l} className="bg-white/5 rounded-xl p-3 border border-white/10">
-                <div className="text-xl font-bold font-mono" style={{color:c}}>{v}</div>
-                <div className="text-[10px] text-slate-500 mt-0.5">{l}</div>
-              </div>
-            ))}
-          </div>
-        </div>
-      </div>
-    );
-  }
+  // ── Render ────────────────────────────────────────────────────────────────────
+  if (status === 'error') return <MapFallback />;
 
   return <div ref={containerRef} className="absolute inset-0" />;
 });
@@ -245,14 +243,14 @@ function addSources(map: maplibregl.Map) {
   const add = (id: string, data: GeoJSON.FeatureCollection) =>
     map.addSource(id, { type: 'geojson', data, generateId: true });
 
-  add('src-aimag',    GEOJSON.aimagBorders);
+  add('src-aimag',     GEOJSON.aimagBorders);
   add('src-protected', GEOJSON.protectedAreas);
   add('src-watersheds', GEOJSON.watersheds);
-  add('src-risk',     GEOJSON.riskZones);
-  add('src-mining',   GEOJSON.miningLicenses);
-  add('src-reserves', GEOJSON.mineralReserves);
+  add('src-risk',      GEOJSON.riskZones);
+  add('src-mining',    GEOJSON.miningLicenses);
+  add('src-reserves',  GEOJSON.mineralReserves);
   add('src-companies', GEOJSON.companies);
-  add('src-overlap',  GEOJSON.overlap);
+  add('src-overlap',   GEOJSON.overlap);
 }
 
 // ── Add all visual layers ──────────────────────────────────────────────────────
@@ -265,93 +263,150 @@ function addLayers(
   const opa = (id: LayerId) => layers[id]?.opacity ?? 1;
 
   // 1 – Aimag borders
-  map.addLayer({ id: 'aimag-fill', type: 'fill', source: 'src-aimag', layout: { visibility: vis('aimagBorders') }, paint: { 'fill-color': '#1a2a4a', 'fill-opacity': 0.3 } });
-  map.addLayer({ id: 'aimag-line', type: 'line', source: 'src-aimag', layout: { visibility: vis('aimagBorders') }, paint: { 'line-color': '#7896d2', 'line-width': 1.5, 'line-opacity': opa('aimagBorders') } });
+  map.addLayer({ id: 'aimag-fill', type: 'fill', source: 'src-aimag',
+    layout: { visibility: vis('aimagBorders') },
+    paint: { 'fill-color': '#1a2a4a', 'fill-opacity': 0.25 } });
+  map.addLayer({ id: 'aimag-line', type: 'line', source: 'src-aimag',
+    layout: { visibility: vis('aimagBorders') },
+    paint: { 'line-color': '#7896d2', 'line-width': 1.5, 'line-opacity': opa('aimagBorders') } });
 
   // 2 – Protected areas
-  map.addLayer({ id: 'protected-fill', type: 'fill', source: 'src-protected', layout: { visibility: vis('protectedAreas') }, paint: { 'fill-color': '#32c864', 'fill-opacity': ['*', opa('protectedAreas'), 0.45] } });
-  map.addLayer({ id: 'protected-areas-hover', type: 'fill', source: 'src-protected', layout: { visibility: vis('protectedAreas') }, paint: { 'fill-color': '#80ff8c', 'fill-opacity': 0.7 }, filter: ['==', '1', '2'] });
-  map.addLayer({ id: 'protected-line', type: 'line', source: 'src-protected', layout: { visibility: vis('protectedAreas') }, paint: { 'line-color': '#50f082', 'line-width': 1.5, 'line-opacity': 0.9 } });
+  map.addLayer({ id: 'protected-fill', type: 'fill', source: 'src-protected',
+    layout: { visibility: vis('protectedAreas') },
+    paint: { 'fill-color': '#32c864', 'fill-opacity': ['*', opa('protectedAreas'), 0.4] } });
+  map.addLayer({ id: 'protected-areas-hover', type: 'fill', source: 'src-protected',
+    layout: { visibility: vis('protectedAreas') },
+    paint: { 'fill-color': '#80ff8c', 'fill-opacity': 0.7 }, filter: ['==', '1', '2'] });
+  map.addLayer({ id: 'protected-line', type: 'line', source: 'src-protected',
+    layout: { visibility: vis('protectedAreas') },
+    paint: { 'line-color': '#50f082', 'line-width': 1.5, 'line-opacity': 0.9 } });
 
   // 3 – Watersheds
-  map.addLayer({ id: 'watersheds-fill', type: 'fill', source: 'src-watersheds', layout: { visibility: vis('watersheds') }, paint: { 'fill-color': '#3264dc', 'fill-opacity': ['*', opa('watersheds'), 0.45] } });
-  map.addLayer({ id: 'watersheds-hover', type: 'fill', source: 'src-watersheds', layout: { visibility: vis('watersheds') }, paint: { 'fill-color': '#80b4ff', 'fill-opacity': 0.7 }, filter: ['==', '1', '2'] });
-  map.addLayer({ id: 'watersheds-line', type: 'line', source: 'src-watersheds', layout: { visibility: vis('watersheds') }, paint: { 'line-color': '#5096ff', 'line-width': 1.5, 'line-opacity': 0.9 } });
+  map.addLayer({ id: 'watersheds-fill', type: 'fill', source: 'src-watersheds',
+    layout: { visibility: vis('watersheds') },
+    paint: { 'fill-color': '#3264dc', 'fill-opacity': ['*', opa('watersheds'), 0.4] } });
+  map.addLayer({ id: 'watersheds-hover', type: 'fill', source: 'src-watersheds',
+    layout: { visibility: vis('watersheds') },
+    paint: { 'fill-color': '#80b4ff', 'fill-opacity': 0.7 }, filter: ['==', '1', '2'] });
+  map.addLayer({ id: 'watersheds-line', type: 'line', source: 'src-watersheds',
+    layout: { visibility: vis('watersheds') },
+    paint: { 'line-color': '#5096ff', 'line-width': 1.5, 'line-opacity': 0.9 } });
 
   // 4 – Risk zones
-  map.addLayer({ id: 'risk-fill', type: 'fill', source: 'src-risk', layout: { visibility: vis('riskZones') }, paint: { 'fill-color': ['match', ['get', 'risk_level'], 'critical', '#ff0000', 'high', '#ff5000', 'medium', '#ffa000', '#ddc800'], 'fill-opacity': ['*', opa('riskZones'), 0.5] } });
-  map.addLayer({ id: 'risk-line', type: 'line', source: 'src-risk', layout: { visibility: vis('riskZones') }, paint: { 'line-color': '#ff3c3c', 'line-width': 2, 'line-opacity': 0.9 } });
+  map.addLayer({ id: 'risk-fill', type: 'fill', source: 'src-risk',
+    layout: { visibility: vis('riskZones') },
+    paint: {
+      'fill-color': ['match', ['get', 'risk_level'],
+        'critical', '#ff0000', 'high', '#ff5000', 'medium', '#ffa000', '#ddc800'],
+      'fill-opacity': ['*', opa('riskZones'), 0.5],
+    } });
+  map.addLayer({ id: 'risk-line', type: 'line', source: 'src-risk',
+    layout: { visibility: vis('riskZones') },
+    paint: { 'line-color': '#ff3c3c', 'line-width': 2, 'line-opacity': 0.9 } });
 
-  // 5 – Mining licenses (fill-extrusion for 3D effect)
-  map.addLayer({ id: 'mining-fill', type: 'fill', source: 'src-mining', layout: { visibility: vis('miningLicenses') }, paint: { 'fill-color': '#dc3232', 'fill-opacity': ['*', opa('miningLicenses'), 0.65] } });
-  map.addLayer({ id: 'mining-licenses-hover', type: 'fill', source: 'src-mining', layout: { visibility: vis('miningLicenses') }, paint: { 'fill-color': '#ff8080', 'fill-opacity': 0.8 }, filter: ['==', '1', '2'] });
-  map.addLayer({ id: 'mining-line', type: 'line', source: 'src-mining', layout: { visibility: vis('miningLicenses') }, paint: { 'line-color': '#ff5050', 'line-width': 2, 'line-opacity': 1 } });
+  // 5 – Mining licenses
+  map.addLayer({ id: 'mining-fill', type: 'fill', source: 'src-mining',
+    layout: { visibility: vis('miningLicenses') },
+    paint: { 'fill-color': '#dc3232', 'fill-opacity': ['*', opa('miningLicenses'), 0.6] } });
+  map.addLayer({ id: 'mining-licenses-hover', type: 'fill', source: 'src-mining',
+    layout: { visibility: vis('miningLicenses') },
+    paint: { 'fill-color': '#ff8080', 'fill-opacity': 0.8 }, filter: ['==', '1', '2'] });
+  map.addLayer({ id: 'mining-line', type: 'line', source: 'src-mining',
+    layout: { visibility: vis('miningLicenses') },
+    paint: { 'line-color': '#ff5050', 'line-width': 2, 'line-opacity': 1 } });
 
   // 6 – Mineral reserves (3D extrusion)
   map.addLayer({
-    id: 'reserves-extrusion',
-    type: 'fill-extrusion',
-    source: 'src-reserves',
+    id: 'reserves-extrusion', type: 'fill-extrusion', source: 'src-reserves',
     layout: { visibility: vis('mineralReserves') },
     paint: {
-      'fill-extrusion-color': ['match', ['get', 'status'], 'proven', '#ffc832', 'probable', '#dca028', 'inferred', '#b47820', '#905000'],
-      'fill-extrusion-height': ['*', ['coalesce', ['get', 'extrusion_height'], 0], 0.35],
+      'fill-extrusion-color': ['match', ['get', 'status'],
+        'proven', '#ffc832', 'probable', '#dca028', 'inferred', '#b47820', '#905000'],
+      'fill-extrusion-height': ['*', ['coalesce', ['get', 'extrusion_height'], 0], 0.3],
       'fill-extrusion-base': 0,
       'fill-extrusion-opacity': ['*', opa('mineralReserves'), 0.85],
     },
   });
-  map.addLayer({ id: 'mineral-reserves-hover', type: 'fill-extrusion', source: 'src-reserves', layout: { visibility: vis('mineralReserves') }, paint: { 'fill-extrusion-color': '#ffe87a', 'fill-extrusion-height': ['*', ['coalesce', ['get', 'extrusion_height'], 0], 0.35], 'fill-extrusion-base': 0, 'fill-extrusion-opacity': 1 }, filter: ['==', '1', '2'] });
+  map.addLayer({ id: 'mineral-reserves-hover', type: 'fill-extrusion', source: 'src-reserves',
+    layout: { visibility: vis('mineralReserves') },
+    paint: {
+      'fill-extrusion-color': '#ffe87a',
+      'fill-extrusion-height': ['*', ['coalesce', ['get', 'extrusion_height'], 0], 0.3],
+      'fill-extrusion-base': 0,
+      'fill-extrusion-opacity': 1,
+    }, filter: ['==', '1', '2'] });
 
   // 7 – Companies (circles)
   map.addLayer({
     id: 'companies-glow', type: 'circle', source: 'src-companies',
     layout: { visibility: vis('companies') },
-    paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 12, 10, 35], 'circle-color': '#ff8c00', 'circle-opacity': 0.12, 'circle-blur': 1 },
+    paint: {
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 14, 10, 40],
+      'circle-color': '#ff8c00', 'circle-opacity': 0.1, 'circle-blur': 1,
+    },
   });
   map.addLayer({
     id: 'companies-dot', type: 'circle', source: 'src-companies',
     layout: { visibility: vis('companies') },
-    paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 5, 10, 14], 'circle-color': '#ff8c00', 'circle-opacity': opa('companies'), 'circle-stroke-color': '#ffc864', 'circle-stroke-width': 1.5 },
+    paint: {
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 5, 10, 14],
+      'circle-color': '#ff8c00', 'circle-opacity': opa('companies'),
+      'circle-stroke-color': '#ffc864', 'circle-stroke-width': 1.5,
+    },
   });
-  map.addLayer({ id: 'companies-hover', type: 'circle', source: 'src-companies', layout: { visibility: vis('companies') }, paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 7, 10, 18], 'circle-color': '#ffd264', 'circle-opacity': 1, 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 }, filter: ['==', '1', '2'] });
+  map.addLayer({ id: 'companies-hover', type: 'circle', source: 'src-companies',
+    layout: { visibility: vis('companies') },
+    paint: {
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 7, 10, 18],
+      'circle-color': '#ffd264', 'circle-opacity': 1,
+      'circle-stroke-color': '#fff', 'circle-stroke-width': 2,
+    }, filter: ['==', '1', '2'] });
 
   // 8 – Overlap
-  map.addLayer({ id: 'overlap-fill', type: 'fill', source: 'src-overlap', layout: { visibility: visibility(showOverlap && (layers.overlap?.visible ?? false)) }, paint: { 'fill-color': '#ff00c8', 'fill-opacity': 0.4 } });
-  map.addLayer({ id: 'overlap-line', type: 'line', source: 'src-overlap', layout: { visibility: visibility(showOverlap && (layers.overlap?.visible ?? false)) }, paint: { 'line-color': '#ff00c8', 'line-width': 2.5, 'line-opacity': 0.95 } });
+  const ovVis = visibility(showOverlap && (layers.overlap?.visible ?? false));
+  map.addLayer({ id: 'overlap-fill', type: 'fill', source: 'src-overlap',
+    layout: { visibility: ovVis },
+    paint: { 'fill-color': '#ff00c8', 'fill-opacity': 0.4 } });
+  map.addLayer({ id: 'overlap-line', type: 'line', source: 'src-overlap',
+    layout: { visibility: ovVis },
+    paint: { 'line-color': '#ff00c8', 'line-width': 2.5, 'line-opacity': 0.95 } });
 }
 
-// ── Update visibility and opacity after initial render ─────────────────────────
+// ── Update visibility / opacity live ──────────────────────────────────────────
 function updateLayers(
   map: maplibregl.Map,
   layers: Record<LayerId, LayerConfig>,
   showOverlap: boolean,
 ) {
-  const setVis = (ids: string[], v: boolean) => ids.forEach(id => { if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', visibility(v)); });
-  const setOpa = (layerPaintPairs: [string, string, number][]) => layerPaintPairs.forEach(([lid, prop, val]) => { if (map.getLayer(lid)) map.setPaintProperty(lid, prop, val); });
+  const setVis = (ids: string[], v: boolean) =>
+    ids.forEach(id => { if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', visibility(v)); });
+  const setPaint = (lid: string, prop: string, val: unknown) => {
+    if (map.getLayer(lid)) map.setPaintProperty(lid, prop, val);
+  };
 
   const v = (id: LayerId) => layers[id]?.visible ?? false;
   const o = (id: LayerId) => layers[id]?.opacity ?? 1;
 
   setVis(['aimag-fill', 'aimag-line'], v('aimagBorders'));
-  setOpa([['aimag-line', 'line-opacity', o('aimagBorders')]]);
+  setPaint('aimag-line', 'line-opacity', o('aimagBorders'));
 
   setVis(['protected-fill', 'protected-areas-hover', 'protected-line'], v('protectedAreas'));
-  setOpa([['protected-fill', 'fill-opacity', o('protectedAreas') * 0.45]]);
+  setPaint('protected-fill', 'fill-opacity', o('protectedAreas') * 0.4);
 
   setVis(['watersheds-fill', 'watersheds-hover', 'watersheds-line'], v('watersheds'));
-  setOpa([['watersheds-fill', 'fill-opacity', o('watersheds') * 0.45]]);
+  setPaint('watersheds-fill', 'fill-opacity', o('watersheds') * 0.4);
 
   setVis(['risk-fill', 'risk-line'], v('riskZones'));
-  setOpa([['risk-fill', 'fill-opacity', o('riskZones') * 0.5]]);
+  setPaint('risk-fill', 'fill-opacity', o('riskZones') * 0.5);
 
   setVis(['mining-fill', 'mining-licenses-hover', 'mining-line'], v('miningLicenses'));
-  setOpa([['mining-fill', 'fill-opacity', o('miningLicenses') * 0.65]]);
+  setPaint('mining-fill', 'fill-opacity', o('miningLicenses') * 0.6);
 
   setVis(['reserves-extrusion', 'mineral-reserves-hover'], v('mineralReserves'));
-  setOpa([['reserves-extrusion', 'fill-extrusion-opacity', o('mineralReserves') * 0.85]]);
+  setPaint('reserves-extrusion', 'fill-extrusion-opacity', o('mineralReserves') * 0.85);
 
   setVis(['companies-glow', 'companies-dot', 'companies-hover'], v('companies'));
-  setOpa([['companies-dot', 'circle-opacity', o('companies')]]);
+  setPaint('companies-dot', 'circle-opacity', o('companies'));
 
   const ovVis = showOverlap && v('overlap');
   setVis(['overlap-fill', 'overlap-line'], ovVis);
@@ -360,8 +415,7 @@ function updateLayers(
 // ── Click and hover event wiring ───────────────────────────────────────────────
 const CLICKABLE_LAYERS = [
   'mining-fill', 'protected-fill', 'watersheds-fill',
-  'risk-fill', 'companies-dot',
-  'reserves-extrusion', 'aimag-fill', 'overlap-fill',
+  'risk-fill', 'companies-dot', 'reserves-extrusion', 'aimag-fill', 'overlap-fill',
 ];
 
 const LAYER_TO_ID: Record<string, LayerId> = {
@@ -380,12 +434,16 @@ function setupInteractions(
   onFeatureClick: (f: SelectedFeature | null) => void,
   onFeatureHover: (id: string | null) => void,
 ) {
-  // Hover
   map.on('mousemove', (e) => {
     const features = map.queryRenderedFeatures(e.point, { layers: CLICKABLE_LAYERS });
-    map.getCanvas().style.cursor = features.length ? 'pointer' : '';
-    const id = (features[0]?.properties?._id as string | undefined) ?? null;
-    onFeatureHover(id);
+    if (features.length) {
+      map.getCanvas().style.cursor = 'pointer';
+      const id = String(features[0].properties?._id ?? features[0].id ?? '');
+      onFeatureHover(id || null);
+    } else {
+      map.getCanvas().style.cursor = '';
+      onFeatureHover(null);
+    }
   });
 
   map.on('mouseleave', () => {
@@ -393,17 +451,19 @@ function setupInteractions(
     onFeatureHover(null);
   });
 
-  // Click
   map.on('click', (e) => {
     const features = map.queryRenderedFeatures(e.point, { layers: CLICKABLE_LAYERS });
     if (!features.length) { onFeatureClick(null); return; }
+
     const f = features[0];
-    const layerId = LAYER_TO_ID[f.layer.id] ?? 'miningLicenses';
+    const layerName = f.layer.id;
+    const layerId = LAYER_TO_ID[layerName] ?? 'miningLicenses';
+
     onFeatureClick({
+      id: String(f.properties?._id ?? f.id ?? ''),
       layerId,
-      feature: { properties: f.properties } as NonNullable<SelectedFeature>['feature'],
-      screenX: e.point.x,
-      screenY: e.point.y,
+      properties: f.properties as Record<string, unknown>,
+      lngLat: [e.lngLat.lng, e.lngLat.lat],
     });
   });
 }
