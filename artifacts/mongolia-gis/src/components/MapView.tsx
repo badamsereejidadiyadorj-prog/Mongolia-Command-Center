@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState, forwardRef, useImperativeHandle } from 'react';
-import maplibregl from 'maplibre-gl';
-import 'maplibre-gl/dist/maplibre-gl.css';
+import { useEffect, useRef, forwardRef, useImperativeHandle } from 'react';
+import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
 import type { LayerConfig, LayerId, SelectedFeature, MapViewState } from '../types';
-import { MAP_STYLE, MONGOLIA_BOUNDS, MONGOLIA_CENTER, INITIAL_VIEW_STATE, MIN_ZOOM, MAX_ZOOM } from '../lib/constants';
+import { MONGOLIA_BOUNDS, MONGOLIA_CENTER, INITIAL_VIEW_STATE, MIN_ZOOM, MAX_ZOOM } from '../lib/constants';
 import {
   miningLicenses, protectedAreas, watersheds,
   companies, aimagBorders, riskZones, mineralReserves,
@@ -20,15 +20,30 @@ interface MapViewProps {
   onFeatureHover: (featureId: string | null) => void;
 }
 
-// ── GeoJSON builders ───────────────────────────────────────────────────────────
+// ── CARTO dark basemap (no WebGL, pure Canvas) ────────────────────────────────
+const TILE_URL   = 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png';
+const TILE_ATTR  = '&copy; <a href="https://www.openstreetmap.org/">OSM</a> &copy; <a href="https://carto.com/">CARTO</a>';
 
-type RawFeature = {
-  id: string;
-  coordinates: number[][][] | number[][];
-  properties: Record<string, unknown>;
+// ── Layer visual styles ────────────────────────────────────────────────────────
+const BASE: L.PathOptions = { weight: 1.5, opacity: 1 };
+
+const STYLES: Record<string, L.PathOptions> = {
+  aimag:     { ...BASE, color: '#7896d2', fillColor: '#1a2a4a', fillOpacity: 0.22, weight: 1.2, dashArray: '4 3' },
+  protected: { ...BASE, color: '#50f082', fillColor: '#32c864', fillOpacity: 0.38, weight: 1.5 },
+  watershed: { ...BASE, color: '#5096ff', fillColor: '#3264dc', fillOpacity: 0.38, weight: 1.5 },
+  risk_critical: { ...BASE, color: '#ff2020', fillColor: '#ff0000', fillOpacity: 0.52, weight: 2 },
+  risk_high:     { ...BASE, color: '#ff5020', fillColor: '#ff5000', fillOpacity: 0.48, weight: 2 },
+  risk_medium:   { ...BASE, color: '#ffb020', fillColor: '#ffa000', fillOpacity: 0.42, weight: 1.5 },
+  risk_low:      { ...BASE, color: '#ddc820', fillColor: '#ddc800', fillOpacity: 0.36, weight: 1.5 },
+  mining:    { ...BASE, color: '#ff5050', fillColor: '#dc3232', fillOpacity: 0.60, weight: 2 },
+  reserve:   { ...BASE, color: '#dca028', fillColor: '#ffc832', fillOpacity: 0.82, weight: 2.5 },
+  overlap:   { ...BASE, color: '#ff00c8', fillColor: '#ff00c8', fillOpacity: 0.40, weight: 2.5, dashArray: '6 3' },
 };
 
-function toGeoJson(features: RawFeature[]): GeoJSON.FeatureCollection {
+// ── GeoJSON builders ───────────────────────────────────────────────────────────
+type RawFeature = { id: string; coordinates: number[][][] | number[][]; properties: Record<string, unknown> };
+
+function toFC(features: RawFeature[]): GeoJSON.FeatureCollection {
   return {
     type: 'FeatureCollection',
     features: features.map(f => ({
@@ -62,408 +77,301 @@ function buildOverlaps(): RawFeature[] {
 }
 
 const GEOJSON = {
-  aimagBorders:    toGeoJson(aimagBorders as RawFeature[]),
-  protectedAreas:  toGeoJson(protectedAreas as RawFeature[]),
-  watersheds:      toGeoJson(watersheds as RawFeature[]),
-  riskZones:       toGeoJson(riskZones as RawFeature[]),
-  miningLicenses:  toGeoJson(miningLicenses as RawFeature[]),
-  mineralReserves: toGeoJson(mineralReserves as RawFeature[]),
+  aimagBorders:    toFC(aimagBorders as RawFeature[]),
+  protectedAreas:  toFC(protectedAreas as RawFeature[]),
+  watersheds:      toFC(watersheds as RawFeature[]),
+  riskZones:       toFC(riskZones as RawFeature[]),
+  miningLicenses:  toFC(miningLicenses as RawFeature[]),
+  mineralReserves: toFC(mineralReserves as RawFeature[]),
   companies: {
     type: 'FeatureCollection' as const,
     features: companies.map(c => ({
-      type: 'Feature' as const,
-      id: c.id,
+      type: 'Feature' as const, id: c.id,
       geometry: { type: 'Point' as const, coordinates: [c.properties.lng, c.properties.lat] },
       properties: { ...c.properties, _id: c.id },
     })),
   } as GeoJSON.FeatureCollection,
-  overlap: toGeoJson(buildOverlaps()),
+  overlap: toFC(buildOverlaps()),
 };
 
-// ── Layer config helpers ────────────────────────────────────────────────────────
-
-function visibility(v: boolean): 'visible' | 'none' { return v ? 'visible' : 'none'; }
-
-type MapStatus = 'loading' | 'ready' | 'error';
-
-// ── Fallback UI (no WebGL / error) ─────────────────────────────────────────────
-
-function MapFallback() {
-  return (
-    <div className="absolute inset-0 bg-[#040810] flex items-center justify-center">
-      <div className="gis-panel rounded-2xl p-8 max-w-md text-center mx-4">
-        <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-cyan-500/20 to-blue-700/20 border border-cyan-500/30 flex items-center justify-center mx-auto mb-5">
-          <span className="text-3xl">🗺</span>
-        </div>
-        <div className="text-cyan-300 font-bold text-lg mb-2">Монгол GIS Платформ</div>
-        <p className="text-slate-400 text-sm mb-5">
-          Газрын зургийг ажиллуулахын тулд <span className="text-cyan-400 font-semibold">WebGL</span>{' '}
-          дэмжигдсэн хөтчөөр нээнэ үү (Chrome / Firefox / Edge).
-        </p>
-        <div className="mt-4 grid grid-cols-3 gap-3">
-          {([['12','Лиценз','#dc3232'],['8','Хамгаалал','#32c864'],['15','Компани','#ff8c00']] as const).map(([v,l,c]) => (
-            <div key={l} className="bg-white/5 rounded-xl p-3 border border-white/10">
-              <div className="text-xl font-bold font-mono" style={{color:c}}>{v}</div>
-              <div className="text-[10px] text-slate-500 mt-0.5">{l}</div>
-            </div>
-          ))}
-        </div>
-      </div>
-    </div>
-  );
-}
-
 // ── Component ──────────────────────────────────────────────────────────────────
-
 export const MapView = forwardRef<MapViewHandle, MapViewProps>(({
   layers, showOverlap, hoveredFeatureId, onFeatureClick, onFeatureHover,
 }, ref) => {
-  const containerRef = useRef<HTMLDivElement>(null);
-  const mapRef       = useRef<maplibregl.Map | null>(null);
-  const [status, setStatus] = useState<MapStatus>('loading');
+  const containerRef  = useRef<HTMLDivElement>(null);
+  const mapRef        = useRef<L.Map | null>(null);
+  const glGroupsRef   = useRef<Partial<Record<LayerId, L.GeoJSON>>>({});
+  const hoveredRef    = useRef<L.Path | null>(null);
+  const prevHovRef    = useRef<string | null>(null);
 
-  // ── Imperative handle (always declared — Rules of Hooks) ──────────────────
+  // ── flyTo imperative handle ────────────────────────────────────────────────
   useImperativeHandle(ref, () => ({
     flyTo: (vs: MapViewState) => {
-      mapRef.current?.flyTo({
-        center: [vs.longitude, vs.latitude],
-        zoom: vs.zoom, pitch: vs.pitch, bearing: vs.bearing,
-        duration: 2200,
-        easing: (t: number) => t < 0.5 ? 2*t*t : -1+(4-2*t)*t,
-      });
+      mapRef.current?.flyTo(
+        [vs.latitude, vs.longitude],
+        vs.zoom,
+        { duration: 2.0, easeLinearity: 0.35 },
+      );
     },
   }));
 
-  // ── Init map once ────────────────────────────────────────────────────────────
+  // ── Init map once ──────────────────────────────────────────────────────────
   useEffect(() => {
-    if (!containerRef.current) return;
+    if (!containerRef.current || mapRef.current) return;
 
-    // Intercept the webglcontextcreationerror window-level event that MapLibre
-    // fires before throwing — prevents React's global error handler from seeing it.
-    const suppressGL = (e: ErrorEvent) => {
-      if (
-        e.message?.includes('WebGL') ||
-        e.message?.includes('Failed to initialize') ||
-        e.message?.includes('webglcontextcreationerror')
-      ) {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-      }
-    };
-    window.addEventListener('error', suppressGL, true);
+    const map = L.map(containerRef.current, {
+      center:             [MONGOLIA_CENTER[1], MONGOLIA_CENTER[0]],
+      zoom:               INITIAL_VIEW_STATE.zoom,
+      minZoom:            MIN_ZOOM,
+      maxZoom:            MAX_ZOOM,
+      maxBounds:          L.latLngBounds(
+        [MONGOLIA_BOUNDS.south - 4, MONGOLIA_BOUNDS.west - 4],
+        [MONGOLIA_BOUNDS.north + 4, MONGOLIA_BOUNDS.east + 4],
+      ),
+      maxBoundsViscosity: 0.85,
+      zoomControl:        false,
+      attributionControl: false,
+    });
 
-    let map: maplibregl.Map;
-    try {
-      map = new maplibregl.Map({
-        container: containerRef.current,
-        style: MAP_STYLE,
-        center: MONGOLIA_CENTER,
-        zoom: INITIAL_VIEW_STATE.zoom,
-        pitch: INITIAL_VIEW_STATE.pitch,
-        bearing: INITIAL_VIEW_STATE.bearing,
-        maxBounds: [
-          [MONGOLIA_BOUNDS.west - 4, MONGOLIA_BOUNDS.south - 4],
-          [MONGOLIA_BOUNDS.east + 4, MONGOLIA_BOUNDS.north + 4],
-        ],
-        minZoom: MIN_ZOOM,
-        maxZoom: MAX_ZOOM,
-        antialias: false,          // off → much faster on low-end GPUs
-        fadeDuration: 200,
-        trackResize: true,
-      });
-    } catch (err) {
-      window.removeEventListener('error', suppressGL, true);
-      setStatus('error');
-      return;
-    }
+    // CARTO dark basemap — no WebGL needed
+    L.tileLayer(TILE_URL, { attribution: TILE_ATTR, maxZoom: 19 }).addTo(map);
 
-    window.removeEventListener('error', suppressGL, true);
+    // Attribution in bottom-right corner (minimal)
+    L.control.attribution({ prefix: false, position: 'bottomright' }).addTo(map);
 
-    map.on('error', (e) => {
-      const msg = (e.error as Error | undefined)?.message ?? '';
-      if (msg.includes('WebGL') || msg.includes('Failed to initialize')) {
-        setStatus('error');
+    // ── 1. Aimag borders ───────────────────────────────────────────────────
+    const aimagGroup = L.geoJSON(GEOJSON.aimagBorders, {
+      style: () => ({ ...STYLES.aimag, fillOpacity: (layers.aimagBorders?.opacity ?? 0.8) * 0.22 }),
+      onEachFeature: bindEvents('aimagBorders', onFeatureClick, onFeatureHover),
+    });
+    glGroupsRef.current.aimagBorders = aimagGroup;
+    if (layers.aimagBorders?.visible) aimagGroup.addTo(map);
+
+    // ── 2. Protected areas ─────────────────────────────────────────────────
+    const paGroup = L.geoJSON(GEOJSON.protectedAreas, {
+      style: () => ({ ...STYLES.protected, fillOpacity: (layers.protectedAreas?.opacity ?? 0.6) * 0.38 }),
+      onEachFeature: bindEvents('protectedAreas', onFeatureClick, onFeatureHover),
+    });
+    glGroupsRef.current.protectedAreas = paGroup;
+    if (layers.protectedAreas?.visible) paGroup.addTo(map);
+
+    // ── 3. Watersheds ──────────────────────────────────────────────────────
+    const wsGroup = L.geoJSON(GEOJSON.watersheds, {
+      style: () => ({ ...STYLES.watershed, fillOpacity: (layers.watersheds?.opacity ?? 0.6) * 0.38 }),
+      onEachFeature: bindEvents('watersheds', onFeatureClick, onFeatureHover),
+    });
+    glGroupsRef.current.watersheds = wsGroup;
+    if (layers.watersheds?.visible) wsGroup.addTo(map);
+
+    // ── 4. Risk zones (color by severity) ─────────────────────────────────
+    const rzGroup = L.geoJSON(GEOJSON.riskZones, {
+      style: (feature) => {
+        const rl = (feature?.properties as Record<string,string>)?.risk_level ?? 'low';
+        const key = `risk_${rl}` as keyof typeof STYLES;
+        return { ...(STYLES[key] ?? STYLES.risk_low), fillOpacity: (layers.riskZones?.opacity ?? 0.7) * 0.52 };
+      },
+      onEachFeature: bindEvents('riskZones', onFeatureClick, onFeatureHover),
+    });
+    glGroupsRef.current.riskZones = rzGroup;
+    if (layers.riskZones?.visible) rzGroup.addTo(map);
+
+    // ── 5. Mining licenses ─────────────────────────────────────────────────
+    const mlGroup = L.geoJSON(GEOJSON.miningLicenses, {
+      style: () => ({ ...STYLES.mining, fillOpacity: (layers.miningLicenses?.opacity ?? 0.8) * 0.60 }),
+      onEachFeature: bindEvents('miningLicenses', onFeatureClick, onFeatureHover),
+    });
+    glGroupsRef.current.miningLicenses = mlGroup;
+    if (layers.miningLicenses?.visible) mlGroup.addTo(map);
+
+    // ── 6. Mineral reserves (scaled border = pseudo-3D) ───────────────────
+    const maxMT = Math.max(...mineralReserves.map(r => Number(r.properties.reserve_mt) || 1));
+    const mrGroup = L.geoJSON(GEOJSON.mineralReserves, {
+      style: (feature) => {
+        const mt = Number((feature?.properties as Record<string, unknown>)?.reserve_mt ?? 0);
+        const scale = 0.3 + (mt / maxMT) * 0.7;
+        const status = String((feature?.properties as Record<string, unknown>)?.status ?? '');
+        const fill = status === 'proven' ? '#ffc832' : status === 'probable' ? '#dca028' : '#b47820';
+        return {
+          ...STYLES.reserve,
+          fillColor: fill,
+          fillOpacity: (layers.mineralReserves?.opacity ?? 0.9) * (0.55 + scale * 0.3),
+          weight: 1.5 + scale * 3.5,
+          color: fill,
+        };
+      },
+      onEachFeature: bindEvents('mineralReserves', onFeatureClick, onFeatureHover),
+    });
+    glGroupsRef.current.mineralReserves = mrGroup;
+    if (layers.mineralReserves?.visible) mrGroup.addTo(map);
+
+    // ── 7. Companies (glowing circles) ────────────────────────────────────
+    const coGroup = L.geoJSON(GEOJSON.companies, {
+      pointToLayer: (_feature, latlng) =>
+        L.circleMarker(latlng, {
+          radius: 7,
+          fillColor: '#ff8c00',
+          color: '#ffc864',
+          weight: 2,
+          opacity: layers.companies?.opacity ?? 1,
+          fillOpacity: layers.companies?.opacity ?? 1,
+        }),
+      onEachFeature: bindEvents('companies', onFeatureClick, onFeatureHover),
+    });
+    glGroupsRef.current.companies = coGroup;
+    if (layers.companies?.visible) coGroup.addTo(map);
+
+    // ── 8. Overlap ─────────────────────────────────────────────────────────
+    const ovGroup = L.geoJSON(GEOJSON.overlap, {
+      style: () => ({ ...STYLES.overlap }),
+      onEachFeature: bindEvents('overlap', onFeatureClick, onFeatureHover),
+    });
+    glGroupsRef.current.overlap = ovGroup;
+    if (showOverlap && layers.overlap?.visible) ovGroup.addTo(map);
+
+    map.on('click', (e) => {
+      const originalEvent = e.originalEvent;
+      if (originalEvent) {
+        // If click lands on the map canvas (not a feature), deselect
+        const target = originalEvent.target as HTMLElement;
+        if (target.classList.contains('leaflet-container') || target.tagName === 'CANVAS') {
+          onFeatureClick(null);
+        }
       }
     });
 
-    map.on('load', () => {
-      mapRef.current = map;
-      setStatus('ready');
-      addSources(map);
-      addLayers(map, layers, showOverlap);
-      setupInteractions(map, onFeatureClick, onFeatureHover);
-    });
+    mapRef.current = map;
 
     return () => {
-      try { map.remove(); } catch (_) { /* ignore */ }
+      map.remove();
       mapRef.current = null;
+      glGroupsRef.current = {};
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // ── Sync layer visibility / opacity ──────────────────────────────────────────
+  // ── Sync visibility & opacity ──────────────────────────────────────────────
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !map.isStyleLoaded()) return;
-    updateLayers(map, layers, showOverlap);
+    if (!map) return;
+
+    const maxMT = Math.max(...mineralReserves.map(r => Number(r.properties.reserve_mt) || 1));
+
+    Object.entries(layers).forEach(([id, cfg]) => {
+      const layerId = id as LayerId;
+      const group = glGroupsRef.current[layerId];
+      if (!group) return;
+
+      // Special case: overlap layer visibility depends on showOverlap flag too
+      const shouldShow = cfg.visible && (layerId !== 'overlap' || showOverlap);
+
+      if (shouldShow && !map.hasLayer(group)) group.addTo(map);
+      if (!shouldShow && map.hasLayer(group)) map.removeLayer(group);
+
+      // Update opacity via setStyle
+      if (map.hasLayer(group)) {
+        group.setStyle((feature) => {
+          if (layerId === 'riskZones') {
+            const rl = (feature?.properties as Record<string,string>)?.risk_level ?? 'low';
+            const key = `risk_${rl}` as keyof typeof STYLES;
+            return { ...(STYLES[key] ?? STYLES.risk_low), fillOpacity: cfg.opacity * 0.52 };
+          }
+          if (layerId === 'mineralReserves') {
+            const mt = Number((feature?.properties as Record<string, unknown>)?.reserve_mt ?? 0);
+            const scale = 0.3 + (mt / maxMT) * 0.7;
+            const status = String((feature?.properties as Record<string, unknown>)?.status ?? '');
+            const fill = status === 'proven' ? '#ffc832' : status === 'probable' ? '#dca028' : '#b47820';
+            return { ...STYLES.reserve, fillColor: fill, color: fill, fillOpacity: cfg.opacity * (0.55 + scale * 0.3), weight: 1.5 + scale * 3.5 };
+          }
+          const styleMap: Record<LayerId, string> = {
+            aimagBorders: 'aimag', protectedAreas: 'protected', watersheds: 'watershed',
+            miningLicenses: 'mining', mineralReserves: 'reserve', companies: 'aimag',
+            riskZones: 'risk_low', overlap: 'overlap',
+          };
+          const key = styleMap[layerId] ?? 'aimag';
+          return { ...STYLES[key], fillOpacity: cfg.opacity * Number(STYLES[key].fillOpacity ?? 0.4) };
+        });
+        // Update circle markers separately (setStyle doesn't work for them)
+        if (layerId === 'companies') {
+          group.eachLayer(l => {
+            if (l instanceof L.CircleMarker) {
+              l.setStyle({ opacity: cfg.opacity, fillOpacity: cfg.opacity });
+            }
+          });
+        }
+      }
+    });
   }, [layers, showOverlap]);
 
-  // ── Hover highlight ───────────────────────────────────────────────────────────
+  // ── Hover highlight ────────────────────────────────────────────────────────
   useEffect(() => {
-    const map = mapRef.current;
-    if (!map || !map.isStyleLoaded()) return;
-    HOVER_LAYERS.forEach(id => {
-      if (map.getLayer(id)) {
-        map.setFilter(id, hoveredFeatureId
-          ? ['==', ['get', '_id'], hoveredFeatureId]
-          : ['==', '1', '2']);
-      }
+    if (prevHovRef.current === hoveredFeatureId) return;
+    prevHovRef.current = hoveredFeatureId;
+
+    // Un-highlight previous
+    if (hoveredRef.current) {
+      try { hoveredRef.current.setStyle({ weight: undefined }); } catch (_) { /* ignore */ }
+      hoveredRef.current = null;
+    }
+
+    if (!hoveredFeatureId || !mapRef.current) return;
+
+    // Find and highlight new
+    Object.values(glGroupsRef.current).forEach(group => {
+      group?.eachLayer(layer => {
+        const f = (layer as L.GeoJSON & { feature?: GeoJSON.Feature }).feature;
+        if (f?.properties?._id === hoveredFeatureId && layer instanceof L.Path) {
+          layer.setStyle({ weight: 4, opacity: 1 });
+          hoveredRef.current = layer;
+        }
+      });
     });
   }, [hoveredFeatureId]);
 
-  // ── Render ────────────────────────────────────────────────────────────────────
-  if (status === 'error') return <MapFallback />;
-
-  return <div ref={containerRef} className="absolute inset-0" />;
+  return (
+    <>
+      <style>{`
+        .leaflet-container { background: #040810 !important; }
+        .leaflet-tile-pane { filter: brightness(0.92) saturate(1.1); }
+        .leaflet-control-attribution {
+          background: rgba(4,8,16,0.7) !important;
+          color: #334155 !important;
+          font-size: 9px !important;
+          border-radius: 6px 0 0 0 !important;
+        }
+        .leaflet-control-attribution a { color: #475569 !important; }
+      `}</style>
+      <div ref={containerRef} className="absolute inset-0" />
+    </>
+  );
 });
 
 MapView.displayName = 'MapView';
 
-// ── Layer IDs that show hover highlight ───────────────────────────────────────
-const HOVER_LAYERS = [
-  'mining-licenses-hover',
-  'protected-areas-hover',
-  'watersheds-hover',
-  'mineral-reserves-hover',
-  'companies-hover',
-];
-
-// ── Add all GeoJSON sources ────────────────────────────────────────────────────
-function addSources(map: maplibregl.Map) {
-  const add = (id: string, data: GeoJSON.FeatureCollection) =>
-    map.addSource(id, { type: 'geojson', data, generateId: true });
-
-  add('src-aimag',     GEOJSON.aimagBorders);
-  add('src-protected', GEOJSON.protectedAreas);
-  add('src-watersheds', GEOJSON.watersheds);
-  add('src-risk',      GEOJSON.riskZones);
-  add('src-mining',    GEOJSON.miningLicenses);
-  add('src-reserves',  GEOJSON.mineralReserves);
-  add('src-companies', GEOJSON.companies);
-  add('src-overlap',   GEOJSON.overlap);
-}
-
-// ── Add all visual layers ──────────────────────────────────────────────────────
-function addLayers(
-  map: maplibregl.Map,
-  layers: Record<LayerId, LayerConfig>,
-  showOverlap: boolean,
-) {
-  const vis = (id: LayerId) => visibility(layers[id]?.visible ?? false);
-  const opa = (id: LayerId) => layers[id]?.opacity ?? 1;
-
-  // 1 – Aimag borders
-  map.addLayer({ id: 'aimag-fill', type: 'fill', source: 'src-aimag',
-    layout: { visibility: vis('aimagBorders') },
-    paint: { 'fill-color': '#1a2a4a', 'fill-opacity': 0.25 } });
-  map.addLayer({ id: 'aimag-line', type: 'line', source: 'src-aimag',
-    layout: { visibility: vis('aimagBorders') },
-    paint: { 'line-color': '#7896d2', 'line-width': 1.5, 'line-opacity': opa('aimagBorders') } });
-
-  // 2 – Protected areas
-  map.addLayer({ id: 'protected-fill', type: 'fill', source: 'src-protected',
-    layout: { visibility: vis('protectedAreas') },
-    paint: { 'fill-color': '#32c864', 'fill-opacity': ['*', opa('protectedAreas'), 0.4] } });
-  map.addLayer({ id: 'protected-areas-hover', type: 'fill', source: 'src-protected',
-    layout: { visibility: vis('protectedAreas') },
-    paint: { 'fill-color': '#80ff8c', 'fill-opacity': 0.7 }, filter: ['==', '1', '2'] });
-  map.addLayer({ id: 'protected-line', type: 'line', source: 'src-protected',
-    layout: { visibility: vis('protectedAreas') },
-    paint: { 'line-color': '#50f082', 'line-width': 1.5, 'line-opacity': 0.9 } });
-
-  // 3 – Watersheds
-  map.addLayer({ id: 'watersheds-fill', type: 'fill', source: 'src-watersheds',
-    layout: { visibility: vis('watersheds') },
-    paint: { 'fill-color': '#3264dc', 'fill-opacity': ['*', opa('watersheds'), 0.4] } });
-  map.addLayer({ id: 'watersheds-hover', type: 'fill', source: 'src-watersheds',
-    layout: { visibility: vis('watersheds') },
-    paint: { 'fill-color': '#80b4ff', 'fill-opacity': 0.7 }, filter: ['==', '1', '2'] });
-  map.addLayer({ id: 'watersheds-line', type: 'line', source: 'src-watersheds',
-    layout: { visibility: vis('watersheds') },
-    paint: { 'line-color': '#5096ff', 'line-width': 1.5, 'line-opacity': 0.9 } });
-
-  // 4 – Risk zones
-  map.addLayer({ id: 'risk-fill', type: 'fill', source: 'src-risk',
-    layout: { visibility: vis('riskZones') },
-    paint: {
-      'fill-color': ['match', ['get', 'risk_level'],
-        'critical', '#ff0000', 'high', '#ff5000', 'medium', '#ffa000', '#ddc800'],
-      'fill-opacity': ['*', opa('riskZones'), 0.5],
-    } });
-  map.addLayer({ id: 'risk-line', type: 'line', source: 'src-risk',
-    layout: { visibility: vis('riskZones') },
-    paint: { 'line-color': '#ff3c3c', 'line-width': 2, 'line-opacity': 0.9 } });
-
-  // 5 – Mining licenses
-  map.addLayer({ id: 'mining-fill', type: 'fill', source: 'src-mining',
-    layout: { visibility: vis('miningLicenses') },
-    paint: { 'fill-color': '#dc3232', 'fill-opacity': ['*', opa('miningLicenses'), 0.6] } });
-  map.addLayer({ id: 'mining-licenses-hover', type: 'fill', source: 'src-mining',
-    layout: { visibility: vis('miningLicenses') },
-    paint: { 'fill-color': '#ff8080', 'fill-opacity': 0.8 }, filter: ['==', '1', '2'] });
-  map.addLayer({ id: 'mining-line', type: 'line', source: 'src-mining',
-    layout: { visibility: vis('miningLicenses') },
-    paint: { 'line-color': '#ff5050', 'line-width': 2, 'line-opacity': 1 } });
-
-  // 6 – Mineral reserves (3D extrusion)
-  map.addLayer({
-    id: 'reserves-extrusion', type: 'fill-extrusion', source: 'src-reserves',
-    layout: { visibility: vis('mineralReserves') },
-    paint: {
-      'fill-extrusion-color': ['match', ['get', 'status'],
-        'proven', '#ffc832', 'probable', '#dca028', 'inferred', '#b47820', '#905000'],
-      'fill-extrusion-height': ['*', ['coalesce', ['get', 'extrusion_height'], 0], 0.3],
-      'fill-extrusion-base': 0,
-      'fill-extrusion-opacity': ['*', opa('mineralReserves'), 0.85],
-    },
-  });
-  map.addLayer({ id: 'mineral-reserves-hover', type: 'fill-extrusion', source: 'src-reserves',
-    layout: { visibility: vis('mineralReserves') },
-    paint: {
-      'fill-extrusion-color': '#ffe87a',
-      'fill-extrusion-height': ['*', ['coalesce', ['get', 'extrusion_height'], 0], 0.3],
-      'fill-extrusion-base': 0,
-      'fill-extrusion-opacity': 1,
-    }, filter: ['==', '1', '2'] });
-
-  // 7 – Companies (circles)
-  map.addLayer({
-    id: 'companies-glow', type: 'circle', source: 'src-companies',
-    layout: { visibility: vis('companies') },
-    paint: {
-      'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 14, 10, 40],
-      'circle-color': '#ff8c00', 'circle-opacity': 0.1, 'circle-blur': 1,
-    },
-  });
-  map.addLayer({
-    id: 'companies-dot', type: 'circle', source: 'src-companies',
-    layout: { visibility: vis('companies') },
-    paint: {
-      'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 5, 10, 14],
-      'circle-color': '#ff8c00', 'circle-opacity': opa('companies'),
-      'circle-stroke-color': '#ffc864', 'circle-stroke-width': 1.5,
-    },
-  });
-  map.addLayer({ id: 'companies-hover', type: 'circle', source: 'src-companies',
-    layout: { visibility: vis('companies') },
-    paint: {
-      'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 7, 10, 18],
-      'circle-color': '#ffd264', 'circle-opacity': 1,
-      'circle-stroke-color': '#fff', 'circle-stroke-width': 2,
-    }, filter: ['==', '1', '2'] });
-
-  // 8 – Overlap
-  const ovVis = visibility(showOverlap && (layers.overlap?.visible ?? false));
-  map.addLayer({ id: 'overlap-fill', type: 'fill', source: 'src-overlap',
-    layout: { visibility: ovVis },
-    paint: { 'fill-color': '#ff00c8', 'fill-opacity': 0.4 } });
-  map.addLayer({ id: 'overlap-line', type: 'line', source: 'src-overlap',
-    layout: { visibility: ovVis },
-    paint: { 'line-color': '#ff00c8', 'line-width': 2.5, 'line-opacity': 0.95 } });
-}
-
-// ── Update visibility / opacity live ──────────────────────────────────────────
-function updateLayers(
-  map: maplibregl.Map,
-  layers: Record<LayerId, LayerConfig>,
-  showOverlap: boolean,
-) {
-  const setVis = (ids: string[], v: boolean) =>
-    ids.forEach(id => { if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', visibility(v)); });
-  const setPaint = (lid: string, prop: string, val: unknown) => {
-    if (map.getLayer(lid)) map.setPaintProperty(lid, prop, val);
-  };
-
-  const v = (id: LayerId) => layers[id]?.visible ?? false;
-  const o = (id: LayerId) => layers[id]?.opacity ?? 1;
-
-  setVis(['aimag-fill', 'aimag-line'], v('aimagBorders'));
-  setPaint('aimag-line', 'line-opacity', o('aimagBorders'));
-
-  setVis(['protected-fill', 'protected-areas-hover', 'protected-line'], v('protectedAreas'));
-  setPaint('protected-fill', 'fill-opacity', o('protectedAreas') * 0.4);
-
-  setVis(['watersheds-fill', 'watersheds-hover', 'watersheds-line'], v('watersheds'));
-  setPaint('watersheds-fill', 'fill-opacity', o('watersheds') * 0.4);
-
-  setVis(['risk-fill', 'risk-line'], v('riskZones'));
-  setPaint('risk-fill', 'fill-opacity', o('riskZones') * 0.5);
-
-  setVis(['mining-fill', 'mining-licenses-hover', 'mining-line'], v('miningLicenses'));
-  setPaint('mining-fill', 'fill-opacity', o('miningLicenses') * 0.6);
-
-  setVis(['reserves-extrusion', 'mineral-reserves-hover'], v('mineralReserves'));
-  setPaint('reserves-extrusion', 'fill-extrusion-opacity', o('mineralReserves') * 0.85);
-
-  setVis(['companies-glow', 'companies-dot', 'companies-hover'], v('companies'));
-  setPaint('companies-dot', 'circle-opacity', o('companies'));
-
-  const ovVis = showOverlap && v('overlap');
-  setVis(['overlap-fill', 'overlap-line'], ovVis);
-}
-
-// ── Click and hover event wiring ───────────────────────────────────────────────
-const CLICKABLE_LAYERS = [
-  'mining-fill', 'protected-fill', 'watersheds-fill',
-  'risk-fill', 'companies-dot', 'reserves-extrusion', 'aimag-fill', 'overlap-fill',
-];
-
-const LAYER_TO_ID: Record<string, LayerId> = {
-  'mining-fill':        'miningLicenses',
-  'protected-fill':     'protectedAreas',
-  'watersheds-fill':    'watersheds',
-  'risk-fill':          'riskZones',
-  'companies-dot':      'companies',
-  'reserves-extrusion': 'mineralReserves',
-  'aimag-fill':         'aimagBorders',
-  'overlap-fill':       'overlap',
-};
-
-function setupInteractions(
-  map: maplibregl.Map,
+// ── Helper: bind Leaflet hover/click events to GeoJSON features ───────────────
+function bindEvents(
+  layerId: LayerId,
   onFeatureClick: (f: SelectedFeature | null) => void,
   onFeatureHover: (id: string | null) => void,
 ) {
-  map.on('mousemove', (e) => {
-    const features = map.queryRenderedFeatures(e.point, { layers: CLICKABLE_LAYERS });
-    if (features.length) {
-      map.getCanvas().style.cursor = 'pointer';
-      const id = String(features[0].properties?._id ?? features[0].id ?? '');
-      onFeatureHover(id || null);
-    } else {
-      map.getCanvas().style.cursor = '';
-      onFeatureHover(null);
-    }
-  });
-
-  map.on('mouseleave', () => {
-    map.getCanvas().style.cursor = '';
-    onFeatureHover(null);
-  });
-
-  map.on('click', (e) => {
-    const features = map.queryRenderedFeatures(e.point, { layers: CLICKABLE_LAYERS });
-    if (!features.length) { onFeatureClick(null); return; }
-
-    const f = features[0];
-    const layerName = f.layer.id;
-    const layerId = LAYER_TO_ID[layerName] ?? 'miningLicenses';
-
-    onFeatureClick({
-      id: String(f.properties?._id ?? f.id ?? ''),
-      layerId,
-      properties: f.properties as Record<string, unknown>,
-      lngLat: [e.lngLat.lng, e.lngLat.lat],
+  return (_feature: GeoJSON.Feature, layer: L.Layer) => {
+    layer.on({
+      mouseover() {
+        const fid = (_feature.properties?._id as string) ?? '';
+        onFeatureHover(fid);
+        if (layer instanceof L.Path) layer.bringToFront();
+      },
+      mouseout() { onFeatureHover(null); },
+      click(e: L.LeafletMouseEvent) {
+        L.DomEvent.stopPropagation(e);
+        const props = _feature.properties as Record<string, unknown>;
+        const fid = String(props?._id ?? '');
+        onFeatureClick({
+          id: fid,
+          layerId,
+          properties: props,
+          lngLat: [e.latlng.lng, e.latlng.lat],
+        });
+      },
     });
-  });
+  };
 }
